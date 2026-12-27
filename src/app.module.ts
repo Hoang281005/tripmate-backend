@@ -5,7 +5,14 @@ import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { validateEnv } from './config/env.validation.js';
 import { DatabaseModule } from './database/database.module.js';
+import { AuthModule } from './modules/auth/auth.module.js';
+import { ExpensesModule } from './modules/expenses/expenses.module.js';
 import { HealthModule } from './modules/health/health.module.js';
+import { ItineraryModule } from './modules/itinerary/itinerary.module.js';
+import { MembersModule } from './modules/members/members.module.js';
+import { PlacesModule } from './modules/places/places.module.js';
+import { TripsModule } from './modules/trips/trips.module.js';
+import { UsersModule } from './modules/users/users.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -25,6 +32,13 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     }),
     DatabaseModule,
     HealthModule,
+    AuthModule,
+    UsersModule,
+    TripsModule,
+    MembersModule,
+    ItineraryModule,
+    PlacesModule,
+    ExpensesModule,
   ],
   controllers: [AppController],
   providers: [AppService],
