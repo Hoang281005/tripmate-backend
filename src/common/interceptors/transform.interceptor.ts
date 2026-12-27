@@ -26,7 +26,8 @@ export class TransformInterceptor<T>
           value !== null &&
           typeof value === 'object' &&
           !Array.isArray(value) &&
-          'data' in value
+          'data' in value &&
+          Object.keys(value).every((key) => key === 'data' || key === 'meta')
         ) {
           return value as unknown as ResponseEnvelope<T>;
         }

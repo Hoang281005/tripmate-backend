@@ -4,6 +4,7 @@ import {
   ExceptionFilter,
   HttpException,
   HttpStatus,
+  Logger,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 
@@ -17,6 +18,8 @@ export interface ErrorEnvelope {
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
+  private readonly logger = new Logger(AllExceptionsFilter.name);
+
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
@@ -47,6 +50,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
         message = exception.message;
         error = HttpStatus[statusCode] ?? 'Error';
       }
+    } else {
+      this.logger.error(
+        `Unhandled exception on ${request.method} ${request.originalUrl || request.url}`,
+        exception instanceof Error ? exception.stack : String(exception),
+      );
     }
 
     const payload: ErrorEnvelope = {

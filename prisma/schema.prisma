@@ -113,7 +113,6 @@ model TripMember {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([tripId, userId])
-  @@index([tripId])
   @@index([userId])
 }
 
@@ -147,7 +146,6 @@ model ItineraryDay {
   activities Activity[]
 
   @@unique([tripId, dayNumber])
-  @@index([tripId])
 }
 
 model Activity {
@@ -220,6 +218,5 @@ model ExpenseSplit {
   user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([expenseId, userId])
-  @@index([expenseId])
   @@index([userId])
 }
