@@ -1,0 +1,225 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum SystemRole {
+  USER
+  ADMIN
+}
+
+enum TripRole {
+  OWNER
+  EDITOR
+  MEMBER
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  EXPIRED
+}
+
+enum AuthTokenType {
+  EMAIL_VERIFY
+  PASSWORD_RESET
+}
+
+model User {
+  id              String     @id @default(uuid()) @db.Uuid
+  email           String     @unique
+  passwordHash    String
+  fullName        String
+  avatarUrl       String?
+  systemRole      SystemRole @default(USER)
+  isEmailVerified Boolean    @default(false)
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  refreshTokens   RefreshToken[]
+  authTokens      AuthToken[]
+  createdTrips    Trip[]           @relation("TripCreator")
+  tripMemberships TripMember[]
+  sentInvitations TripInvitation[] @relation("InvitationSender")
+  paidExpenses    Expense[]        @relation("ExpensePayer")
+  expenseSplits   ExpenseSplit[]
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model AuthToken {
+  id        String        @id @default(uuid()) @db.Uuid
+  userId    String        @db.Uuid
+  type      AuthTokenType
+  tokenHash String        @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime      @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Trip {
+  id            String   @id @default(uuid()) @db.Uuid
+  title         String
+  description   String?
+  destination   String
+  coverImageUrl String?
+  startDate     DateTime
+  endDate       DateTime
+  budgetAmount  Decimal? @db.Decimal(14, 2)
+  currency      String   @default("VND")
+  isPublic      Boolean  @default(false)
+  createdById   String   @db.Uuid
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  createdBy     User             @relation("TripCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  members       TripMember[]
+  invitations   TripInvitation[]
+  itineraryDays ItineraryDay[]
+  places        Place[]
+  expenses      Expense[]
+
+  @@index([createdById])
+}
+
+model TripMember {
+  id       String   @id @default(uuid()) @db.Uuid
+  tripId   String   @db.Uuid
+  userId   String   @db.Uuid
+  role     TripRole
+  joinedAt DateTime @default(now())
+
+  trip Trip @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tripId, userId])
+  @@index([tripId])
+  @@index([userId])
+}
+
+model TripInvitation {
+  id          String           @id @default(uuid()) @db.Uuid
+  tripId      String           @db.Uuid
+  email       String
+  invitedById String           @db.Uuid
+  role        TripRole
+  token       String           @unique
+  status      InvitationStatus @default(PENDING)
+  expiresAt   DateTime
+  createdAt   DateTime         @default(now())
+
+  trip      Trip @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  invitedBy User @relation("InvitationSender", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  @@index([tripId])
+  @@index([invitedById])
+  @@index([email])
+}
+
+model ItineraryDay {
+  id        String   @id @default(uuid()) @db.Uuid
+  tripId    String   @db.Uuid
+  dayNumber Int
+  date      DateTime
+  title     String?
+
+  trip       Trip       @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  activities Activity[]
+
+  @@unique([tripId, dayNumber])
+  @@index([tripId])
+}
+
+model Activity {
+  id         String    @id @default(uuid()) @db.Uuid
+  dayId      String    @db.Uuid
+  placeId    String?   @db.Uuid
+  title      String
+  notes      String?
+  startTime  DateTime?
+  endTime    DateTime?
+  orderIndex Int
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  day   ItineraryDay @relation(fields: [dayId], references: [id], onDelete: Cascade)
+  place Place?       @relation(fields: [placeId], references: [id], onDelete: SetNull)
+
+  @@index([dayId])
+  @@index([placeId])
+}
+
+model Place {
+  id         String   @id @default(uuid()) @db.Uuid
+  tripId     String   @db.Uuid
+  name       String
+  address    String?
+  latitude   Float?
+  longitude  Float?
+  externalId String?
+  provider   String?
+  category   String?
+  notes      String?
+  createdAt  DateTime @default(now())
+
+  trip       Trip       @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  activities Activity[]
+
+  @@index([tripId])
+}
+
+model Expense {
+  id        String   @id @default(uuid()) @db.Uuid
+  tripId    String   @db.Uuid
+  paidById  String   @db.Uuid
+  title     String
+  amount    Decimal  @db.Decimal(14, 2)
+  currency  String   @default("VND")
+  category  String?
+  spentAt   DateTime
+  notes     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  trip   Trip           @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  paidBy User           @relation("ExpensePayer", fields: [paidById], references: [id], onDelete: Restrict)
+  splits ExpenseSplit[]
+
+  @@index([tripId])
+  @@index([paidById])
+}
+
+model ExpenseSplit {
+  id        String  @id @default(uuid()) @db.Uuid
+  expenseId String  @db.Uuid
+  userId    String  @db.Uuid
+  amount    Decimal @db.Decimal(14, 2)
+  isSettled Boolean @default(false)
+
+  expense Expense @relation(fields: [expenseId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([expenseId, userId])
+  @@index([expenseId])
+  @@index([userId])
+}
