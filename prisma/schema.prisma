@@ -83,8 +83,8 @@ model Trip {
   description   String?
   destination   String
   coverImageUrl String?
-  startDate     DateTime
-  endDate       DateTime
+  startDate     DateTime @db.Date
+  endDate       DateTime @db.Date
   budgetAmount  Decimal? @db.Decimal(14, 2)
   currency      String   @default("VND")
   isPublic      Boolean  @default(false)
@@ -120,15 +120,15 @@ model TripInvitation {
   id          String           @id @default(uuid()) @db.Uuid
   tripId      String           @db.Uuid
   email       String
-  invitedById String           @db.Uuid
+  invitedById String?          @db.Uuid
   role        TripRole
-  token       String           @unique
+  tokenHash   String           @unique
   status      InvitationStatus @default(PENDING)
   expiresAt   DateTime
   createdAt   DateTime         @default(now())
 
-  trip      Trip @relation(fields: [tripId], references: [id], onDelete: Cascade)
-  invitedBy User @relation("InvitationSender", fields: [invitedById], references: [id], onDelete: Cascade)
+  trip      Trip  @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  invitedBy User? @relation("InvitationSender", fields: [invitedById], references: [id], onDelete: SetNull)
 
   @@index([tripId])
   @@index([invitedById])
@@ -139,7 +139,7 @@ model ItineraryDay {
   id        String   @id @default(uuid()) @db.Uuid
   tripId    String   @db.Uuid
   dayNumber Int
-  date      DateTime
+  date      DateTime @db.Date
   title     String?
 
   trip       Trip       @relation(fields: [tripId], references: [id], onDelete: Cascade)
