@@ -340,4 +340,136 @@ describe('AuthService', () => {
     ).rejects.toThrow(BadRequestException);
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
+
+  it('verifyEmail marks email verified and consumes token once on happy path', async () => {
+    prisma.authToken.findUnique.mockResolvedValue({
+      id: 'at-verify',
+      userId: 'u1',
+      type: AuthTokenType.EMAIL_VERIFY,
+      usedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    prisma.authToken.updateMany.mockResolvedValue({ count: 1 });
+    prisma.user.update.mockResolvedValue({ id: 'u1', isEmailVerified: true });
+
+    const result = await service.verifyEmail({ token: 'valid-verify-token' });
+
+    expect(result).toEqual({ message: 'Email verified' });
+    expect(prisma.authToken.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'at-verify',
+        usedAt: null,
+        expiresAt: { gt: expect.any(Date) },
+      },
+      data: { usedAt: expect.any(Date) },
+    });
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: 'u1' },
+      data: { isEmailVerified: true },
+    });
+  });
+
+  it('verifyEmail rejects already-used or expired tokens', async () => {
+    prisma.authToken.findUnique.mockResolvedValue({
+      id: 'at-used',
+      userId: 'u1',
+      type: AuthTokenType.EMAIL_VERIFY,
+      usedAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await expect(service.verifyEmail({ token: 'used-token' })).rejects.toThrow(
+      BadRequestException,
+    );
+
+    prisma.authToken.findUnique.mockResolvedValue({
+      id: 'at-expired',
+      userId: 'u1',
+      type: AuthTokenType.EMAIL_VERIFY,
+      usedAt: null,
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    await expect(
+      service.verifyEmail({ token: 'expired-token' }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('resetPassword rejects already-used, expired, or wrong-type tokens', async () => {
+    prisma.authToken.findUnique.mockResolvedValue({
+      id: 'at-used',
+      userId: 'u1',
+      type: AuthTokenType.PASSWORD_RESET,
+      usedAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await expect(
+      service.resetPassword({ token: 'used', newPassword: 'NewPassword123!' }),
+    ).rejects.toThrow(BadRequestException);
+
+    prisma.authToken.findUnique.mockResolvedValue({
+      id: 'at-expired',
+      userId: 'u1',
+      type: AuthTokenType.PASSWORD_RESET,
+      usedAt: null,
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    await expect(
+      service.resetPassword({
+        token: 'expired',
+        newPassword: 'NewPassword123!',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    prisma.authToken.findUnique.mockResolvedValue({
+      id: 'at-wrong',
+      userId: 'u1',
+      type: AuthTokenType.EMAIL_VERIFY,
+      usedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await expect(
+      service.resetPassword({ token: 'wrong', newPassword: 'NewPassword123!' }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('forgotPassword creates hashed PASSWORD_RESET token when user exists', async () => {
+    usersService.findByEmail.mockResolvedValue({
+      id: 'u1',
+      email: 'alice@example.com',
+    });
+    prisma.authToken.create.mockResolvedValue({ id: 'at-reset' });
+
+    const result = await service.forgotPassword({ email: 'alice@example.com' });
+
+    expect(result).toEqual({ message: 'If account exists, reset email sent' });
+    expect(prisma.authToken.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          userId: 'u1',
+          type: AuthTokenType.PASSWORD_RESET,
+          tokenHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+        }),
+      }),
+    );
+  });
+
+  it('logout revokes refresh token when provided and is a no-op when missing', async () => {
+    prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.logout('some-token')).resolves.toEqual({
+      message: 'Logged out',
+    });
+    expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: {
+        tokenHash: hashToken('some-token'),
+        revokedAt: null,
+      },
+      data: { revokedAt: expect.any(Date) },
+    });
+
+    prisma.refreshToken.updateMany.mockClear();
+    await expect(service.logout(undefined)).resolves.toEqual({
+      message: 'Logged out',
+    });
+    expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
+  });
 });
