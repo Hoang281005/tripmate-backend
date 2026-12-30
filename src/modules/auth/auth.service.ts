@@ -104,8 +104,16 @@ export class AuthService {
       },
     });
 
-    const { passwordHash: _ignored, ...safeUser } = user;
-    void _ignored;
+    const safeUser: SafeUser = {
+      id: user.id,
+      email: user.email,
+      fullName: user.fullName,
+      avatarUrl: user.avatarUrl,
+      systemRole: user.systemRole,
+      isEmailVerified: user.isEmailVerified,
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+    };
     return { accessToken, refreshToken, user: safeUser };
   }
 
