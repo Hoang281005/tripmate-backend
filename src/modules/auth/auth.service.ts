@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { AuthTokenType, SystemRole } from '@prisma/client';
+import { AuthTokenType, Prisma, SystemRole } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service.js';
 import { SAFE_USER_SELECT, UsersService } from '../users/users.service.js';
 import type { SafeUser } from '../users/users.service.js';
@@ -51,27 +51,38 @@ export class AuthService {
     const tokenHash = hashToken(verifyToken);
     const expiresAt = new Date(Date.now() + EMAIL_VERIFY_TTL_MS);
 
-    const user = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.user.create({
-        data: {
-          email,
-          passwordHash,
-          fullName: dto.fullName.trim(),
-          systemRole: SystemRole.USER,
-          isEmailVerified: false,
-        },
-        select: SAFE_USER_SELECT,
+    let user: SafeUser;
+    try {
+      user = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.user.create({
+          data: {
+            email,
+            passwordHash,
+            fullName: dto.fullName.trim(),
+            systemRole: SystemRole.USER,
+            isEmailVerified: false,
+          },
+          select: SAFE_USER_SELECT,
+        });
+        await tx.authToken.create({
+          data: {
+            userId: created.id,
+            type: AuthTokenType.EMAIL_VERIFY,
+            tokenHash,
+            expiresAt,
+          },
+        });
+        return created;
       });
-      await tx.authToken.create({
-        data: {
-          userId: created.id,
-          type: AuthTokenType.EMAIL_VERIFY,
-          tokenHash,
-          expiresAt,
-        },
-      });
-      return created;
-    });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException('Email is already registered');
+      }
+      throw error;
+    }
 
     this.logDevEmailToken('EMAIL_VERIFY', email, verifyToken);
     return { user };
@@ -142,10 +153,17 @@ export class AuthService {
     const newExpiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_MS);
 
     await this.prisma.$transaction(async (tx) => {
-      await tx.refreshToken.update({
-        where: { id: stored.id },
+      const revoked = await tx.refreshToken.updateMany({
+        where: {
+          id: stored.id,
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+        },
         data: { revokedAt: new Date() },
       });
+      if (revoked.count !== 1) {
+        throw new UnauthorizedException('Invalid or expired refresh token');
+      }
       await tx.refreshToken.create({
         data: {
           userId: stored.userId,
@@ -195,13 +213,20 @@ export class AuthService {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      const consumed = await tx.authToken.updateMany({
+        where: {
+          id: stored.id,
+          usedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        data: { usedAt: new Date() },
+      });
+      if (consumed.count !== 1) {
+        throw new BadRequestException('Invalid or expired verification token');
+      }
       await tx.user.update({
         where: { id: stored.userId },
         data: { isEmailVerified: true },
-      });
-      await tx.authToken.update({
-        where: { id: stored.id },
-        data: { usedAt: new Date() },
       });
     });
 
@@ -242,13 +267,20 @@ export class AuthService {
 
     const passwordHash = await hashPassword(dto.newPassword);
     await this.prisma.$transaction(async (tx) => {
+      const consumed = await tx.authToken.updateMany({
+        where: {
+          id: stored.id,
+          usedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        data: { usedAt: new Date() },
+      });
+      if (consumed.count !== 1) {
+        throw new BadRequestException('Invalid or expired reset token');
+      }
       await tx.user.update({
         where: { id: stored.userId },
         data: { passwordHash },
-      });
-      await tx.authToken.update({
-        where: { id: stored.id },
-        data: { usedAt: new Date() },
       });
       await tx.refreshToken.updateMany({
         where: { userId: stored.userId, revokedAt: null },

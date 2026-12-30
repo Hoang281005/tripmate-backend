@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { JwtService } from '@nestjs/jwt';
-import { AuthTokenType, SystemRole } from '@prisma/client';
+import { AuthTokenType, Prisma, SystemRole } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrismaService } from '../../database/prisma.service.js';
 import type { UsersService } from '../users/users.service.js';
@@ -30,6 +30,7 @@ function createMockPrisma() {
       create: vi.fn(),
       findUnique: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
     },
     $transaction: vi.fn(),
   };
@@ -200,7 +201,7 @@ describe('AuthService', () => {
       expiresAt: new Date(Date.now() + 60_000),
       user: { id: 'u1', email: 'alice@example.com', systemRole: SystemRole.USER },
     });
-    prisma.refreshToken.update.mockResolvedValue({ id: 'rt1' });
+    prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
     prisma.refreshToken.create.mockResolvedValue({ id: 'rt2' });
 
     const result = await service.refresh('valid-token');
@@ -208,8 +209,12 @@ describe('AuthService', () => {
     expect(result.accessToken).toBe('signed-access-jwt');
     expect(result.refreshToken).not.toBe('valid-token');
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(prisma.refreshToken.update).toHaveBeenCalledWith({
-      where: { id: 'rt1' },
+    expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'rt1',
+        revokedAt: null,
+        expiresAt: { gt: expect.any(Date) },
+      },
       data: { revokedAt: expect.any(Date) },
     });
     expect(prisma.refreshToken.create).toHaveBeenCalledWith(
@@ -242,6 +247,8 @@ describe('AuthService', () => {
       expiresAt: new Date(Date.now() + 60_000),
     });
 
+    prisma.authToken.updateMany.mockResolvedValue({ count: 1 });
+
     const result = await service.resetPassword({
       token: 'raw-reset-token',
       newPassword: 'NewStrongPassword1!',
@@ -249,13 +256,17 @@ describe('AuthService', () => {
 
     expect(result).toEqual({ message: 'Password updated' });
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.authToken.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'at1',
+        usedAt: null,
+        expiresAt: { gt: expect.any(Date) },
+      },
+      data: { usedAt: expect.any(Date) },
+    });
     expect(prisma.user.update).toHaveBeenCalledWith({
       where: { id: 'u1' },
       data: { passwordHash: expect.any(String) },
-    });
-    expect(prisma.authToken.update).toHaveBeenCalledWith({
-      where: { id: 'at1' },
-      data: { usedAt: expect.any(Date) },
     });
     expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
       where: { userId: 'u1', revokedAt: null },
@@ -275,5 +286,58 @@ describe('AuthService', () => {
     await expect(service.verifyEmail({ token: 'wrong-type' })).rejects.toThrow(
       BadRequestException,
     );
+  });
+
+  it('register maps concurrent P2002 unique error to ConflictException', async () => {
+    prisma.user.findUnique.mockResolvedValue(null);
+    prisma.$transaction.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+        code: 'P2002',
+        clientVersion: '6.19.3',
+      }),
+    );
+
+    await expect(
+      service.register({
+        email: 'race@example.com',
+        password: 'StrongPassword1!',
+        fullName: 'Race User',
+      }),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('refresh rejects concurrent double-use when conditional updateMany updates 0 rows', async () => {
+    prisma.refreshToken.findUnique.mockResolvedValue({
+      id: 'rt1',
+      userId: 'u1',
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+      user: { id: 'u1', email: 'alice@example.com', systemRole: SystemRole.USER },
+    });
+    prisma.refreshToken.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.refresh('raced-token')).rejects.toThrow(
+      UnauthorizedException,
+    );
+    expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+  });
+
+  it('resetPassword rejects concurrent double-use when AuthToken updateMany updates 0 rows', async () => {
+    prisma.authToken.findUnique.mockResolvedValue({
+      id: 'at1',
+      userId: 'u1',
+      type: AuthTokenType.PASSWORD_RESET,
+      usedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    prisma.authToken.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(
+      service.resetPassword({
+        token: 'raced-reset',
+        newPassword: 'NewStrongPassword1!',
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(prisma.user.update).not.toHaveBeenCalled();
   });
 });
