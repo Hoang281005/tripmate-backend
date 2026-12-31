@@ -7,6 +7,7 @@ import {
   IsString,
   IsUrl,
   Matches,
+  Max,
   MaxLength,
   Min,
   MinLength,
@@ -66,6 +67,7 @@ export class UpdateTripDto {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
+  @Max(999999999999.99)
   budgetAmount?: number | null;
 
   @ApiPropertyOptional({ example: 'VND' })

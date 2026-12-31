@@ -172,111 +172,113 @@ export class TripsService {
     userId: string,
     dto: UpdateTripDto,
   ): Promise<TripResponse> {
-    const existing = await this.prisma.trip.findUnique({
-      where: { id: tripId },
-      include: {
-        members: {
-          where: { userId },
-          select: { role: true },
-        },
-        _count: {
-          select: {
-            members: true,
-            itineraryDays: true,
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.trip.findUnique({
+        where: { id: tripId },
+        include: {
+          members: {
+            where: { userId },
+            select: { role: true },
+          },
+          _count: {
+            select: {
+              members: true,
+              itineraryDays: true,
+            },
           },
         },
-      },
-    });
-    if (!existing) {
-      throw new NotFoundException('Trip not found');
-    }
-
-    const nextStart = dto.startDate
-      ? parseDateOnly(dto.startDate)
-      : existing.startDate;
-    const nextEnd = dto.endDate ? parseDateOnly(dto.endDate) : existing.endDate;
-    const datesChanged =
-      formatDateOnly(nextStart) !== formatDateOnly(existing.startDate) ||
-      formatDateOnly(nextEnd) !== formatDateOnly(existing.endDate);
-
-    // Validates end >= start and max duration even if only one date changed.
-    const nextDates = enumerateDates(nextStart, nextEnd);
-    const nextDateSet = new Set(nextDates.map(formatDateOnly));
-
-    let daysToDelete: string[] = [];
-    let daysToCreate: Array<{
-      tripId: string;
-      dayNumber: number;
-      date: Date;
-      title: string;
-    }> = [];
-    let daysToRenumber: Array<{ id: string; dayNumber: number }> = [];
-
-    if (datesChanged) {
-      const existingDays = await this.prisma.itineraryDay.findMany({
-        where: { tripId },
-        orderBy: { dayNumber: 'asc' },
-        include: {
-          _count: { select: { activities: true } },
-        },
       });
+      if (!existing) {
+        throw new NotFoundException('Trip not found');
+      }
 
-      const droppedDays = existingDays.filter(
-        (day) => !nextDateSet.has(formatDateOnly(day.date)),
-      );
-      const affectedDays: AffectedDayWarning[] = droppedDays
-        .filter((day) => day._count.activities > 0)
-        .map((day) => ({
-          dayId: day.id,
-          dayNumber: day.dayNumber,
-          date: formatDateOnly(day.date),
-          title: day.title,
-          activityCount: day._count.activities,
-        }));
+      const nextStart = dto.startDate
+        ? parseDateOnly(dto.startDate)
+        : existing.startDate;
+      const nextEnd = dto.endDate
+        ? parseDateOnly(dto.endDate)
+        : existing.endDate;
+      const datesChanged =
+        formatDateOnly(nextStart) !== formatDateOnly(existing.startDate) ||
+        formatDateOnly(nextEnd) !== formatDateOnly(existing.endDate);
 
-      if (affectedDays.length > 0 && dto.confirmShrinkDates !== true) {
-        const totalAffectedActivities = affectedDays.reduce(
-          (sum, day) => sum + day.activityCount,
-          0,
+      // Validates end >= start and max duration even if only one date changed.
+      const nextDates = enumerateDates(nextStart, nextEnd);
+      const nextDateSet = new Set(nextDates.map(formatDateOnly));
+
+      let daysToDelete: string[] = [];
+      const daysToCreate: Array<{
+        tripId: string;
+        dayNumber: number;
+        date: Date;
+        title: string;
+      }> = [];
+      const daysToRenumber: Array<{ id: string; dayNumber: number }> = [];
+
+      if (datesChanged) {
+        const existingDays = await tx.itineraryDay.findMany({
+          where: { tripId },
+          orderBy: { dayNumber: 'asc' },
+          include: {
+            _count: { select: { activities: true } },
+          },
+        });
+
+        const droppedDays = existingDays.filter(
+          (day) => !nextDateSet.has(formatDateOnly(day.date)),
         );
-        throw new ConflictException({
-          message:
-            'Changing dates will remove itinerary days that already have activities. Please confirm to continue.',
-          error: 'Conflict',
-          requiresConfirmation: true,
-          affectedDays,
-          totalAffectedActivities,
+        const affectedDays: AffectedDayWarning[] = droppedDays
+          .filter((day) => day._count.activities > 0)
+          .map((day) => ({
+            dayId: day.id,
+            dayNumber: day.dayNumber,
+            date: formatDateOnly(day.date),
+            title: day.title,
+            activityCount: day._count.activities,
+          }));
+
+        if (affectedDays.length > 0 && dto.confirmShrinkDates !== true) {
+          const totalAffectedActivities = affectedDays.reduce(
+            (sum, day) => sum + day.activityCount,
+            0,
+          );
+          throw new ConflictException({
+            message:
+              'Changing dates will remove itinerary days that already have activities. Please confirm to continue.',
+            error: 'Conflict',
+            requiresConfirmation: true,
+            affectedDays,
+            totalAffectedActivities,
+          });
+        }
+
+        daysToDelete = droppedDays.map((day) => day.id);
+
+        const keptByDate = new Map(
+          existingDays
+            .filter((day) => nextDateSet.has(formatDateOnly(day.date)))
+            .map((day) => [formatDateOnly(day.date), day]),
+        );
+
+        nextDates.forEach((date, index) => {
+          const key = formatDateOnly(date);
+          const dayNumber = index + 1;
+          const kept = keptByDate.get(key);
+          if (kept) {
+            if (kept.dayNumber !== dayNumber) {
+              daysToRenumber.push({ id: kept.id, dayNumber });
+            }
+          } else {
+            daysToCreate.push({
+              tripId,
+              dayNumber,
+              date,
+              title: `Ngày ${dayNumber}`,
+            });
+          }
         });
       }
 
-      daysToDelete = droppedDays.map((day) => day.id);
-
-      const keptByDate = new Map(
-        existingDays
-          .filter((day) => nextDateSet.has(formatDateOnly(day.date)))
-          .map((day) => [formatDateOnly(day.date), day]),
-      );
-
-      nextDates.forEach((date, index) => {
-        const key = formatDateOnly(date);
-        const dayNumber = index + 1;
-        const kept = keptByDate.get(key);
-        if (kept) {
-          if (kept.dayNumber !== dayNumber) {
-            daysToRenumber.push({ id: kept.id, dayNumber });
-          }
-        } else {
-          daysToCreate.push({
-            tripId,
-            dayNumber,
-            date,
-            title: `Ngày ${dayNumber}`,
-          });
-        }
-      });
-    }
-
-    const updated = await this.prisma.$transaction(async (tx) => {
       if (daysToDelete.length > 0) {
         await tx.itineraryDay.deleteMany({
           where: { id: { in: daysToDelete } },

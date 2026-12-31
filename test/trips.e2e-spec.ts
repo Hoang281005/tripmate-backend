@@ -192,6 +192,40 @@ describe('Trips CRUD & Shrink-Date Warning (e2e)', () => {
     });
     expect(remainingActivities).toBe(0);
 
+    // 6b. Shift startDate earlier with an activity on day 1 -> renumbers safely without collision
+    const day1 = await prisma.itineraryDay.findUniqueOrThrow({
+      where: { tripId_dayNumber: { tripId, dayNumber: 1 } },
+    });
+    await prisma.activity.create({
+      data: { dayId: day1.id, title: 'Ăn sáng bánh căn', orderIndex: 0 },
+    });
+    const shiftRes = await request(app.getHttpServer())
+      .patch(`/api/v1/trips/${tripId}`)
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .send({ startDate: '2026-12-29' })
+      .expect(200);
+    expect(shiftRes.body.data.startDate).toBe('2026-12-29');
+    expect(shiftRes.body.data.dayCount).toBe(3);
+    const shiftedDay2 = await prisma.itineraryDay.findUniqueOrThrow({
+      where: { tripId_dayNumber: { tripId, dayNumber: 2 } },
+      include: { activities: true },
+    });
+    expect(shiftedDay2.activities).toHaveLength(1);
+
+    // 6c. Invalid / reversed dates -> 400
+    await request(app.getHttpServer())
+      .patch(`/api/v1/trips/${tripId}`)
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .send({ endDate: '2026-12-20' })
+      .expect(400);
+
+    // 6d. Overflow budgetAmount >= 10^12 -> 400
+    await request(app.getHttpServer())
+      .patch(`/api/v1/trips/${tripId}`)
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .send({ budgetAmount: 1_000_000_000_000 })
+      .expect(400);
+
     // 7. Delete trip -> 204
     await request(app.getHttpServer())
       .delete(`/api/v1/trips/${tripId}`)

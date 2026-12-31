@@ -179,7 +179,8 @@ describe('TripsService', () => {
     expect(response.requiresConfirmation).toBe(true);
     expect(response.totalAffectedActivities).toBe(4);
     expect(response.affectedDays).toHaveLength(2);
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.itineraryDay.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.trip.update).not.toHaveBeenCalled();
   });
 
   it('update shrinks dates and removes affected days when confirmShrinkDates is true', async () => {
@@ -327,6 +328,87 @@ describe('TripsService', () => {
     await expect(service.findById('missing', 'user-1')).rejects.toThrow(
       NotFoundException,
     );
+  });
+
+  it('listForUser scopes by member userId, search filter, and returns pagination meta', async () => {
+    prisma.trip.findMany.mockResolvedValue([
+      {
+        ...baseTrip,
+        members: [{ role: TripRole.EDITOR }],
+        _count: { members: 3, itineraryDays: 4 },
+      },
+    ]);
+    prisma.trip.count.mockResolvedValue(1);
+
+    const result = await service.listForUser('user-2', {
+      page: 2,
+      limit: 10,
+      search: 'Đà Lạt',
+    });
+
+    expect(result.meta).toEqual({ page: 2, limit: 10, total: 1 });
+    expect(result.data).toHaveLength(1);
+    expect(result.data[0].myRole).toBe(TripRole.EDITOR);
+    expect(prisma.trip.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skip: 10,
+        take: 10,
+      }),
+    );
+  });
+
+  it('update shifts startDate earlier using two-phase negative dayNumber renumbering', async () => {
+    prisma.trip.findUnique.mockResolvedValue({
+      ...baseTrip,
+      startDate: new Date('2026-12-30T00:00:00.000Z'),
+      endDate: new Date('2026-12-31T00:00:00.000Z'),
+      members: [{ role: TripRole.OWNER }],
+      _count: { members: 1, itineraryDays: 2 },
+    });
+    prisma.itineraryDay.findMany.mockResolvedValue([
+      {
+        id: 'd1',
+        dayNumber: 1,
+        date: new Date('2026-12-30T00:00:00.000Z'),
+        title: 'Ngày 1',
+        _count: { activities: 1 },
+      },
+      {
+        id: 'd2',
+        dayNumber: 2,
+        date: new Date('2026-12-31T00:00:00.000Z'),
+        title: 'Ngày 2',
+        _count: { activities: 0 },
+      },
+    ]);
+    prisma.itineraryDay.update.mockResolvedValue({});
+    prisma.itineraryDay.createMany.mockResolvedValue({ count: 1 });
+    prisma.trip.update.mockResolvedValue({
+      ...baseTrip,
+      startDate: new Date('2026-12-29T00:00:00.000Z'),
+      endDate: new Date('2026-12-31T00:00:00.000Z'),
+      members: [{ role: TripRole.OWNER }],
+      _count: { members: 1, itineraryDays: 3 },
+    });
+
+    await service.update('trip-1', 'user-1', { startDate: '2026-12-29' });
+
+    expect(prisma.itineraryDay.update.mock.calls.map((c) => c[0])).toEqual([
+      { where: { id: 'd1' }, data: { dayNumber: -2 } },
+      { where: { id: 'd2' }, data: { dayNumber: -3 } },
+      { where: { id: 'd1' }, data: { dayNumber: 2 } },
+      { where: { id: 'd2' }, data: { dayNumber: 3 } },
+    ]);
+    expect(prisma.itineraryDay.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          tripId: 'trip-1',
+          dayNumber: 1,
+          date: new Date('2026-12-29T00:00:00.000Z'),
+          title: 'Ngày 1',
+        },
+      ],
+    });
   });
 
   it('remove deletes trip by id', async () => {
