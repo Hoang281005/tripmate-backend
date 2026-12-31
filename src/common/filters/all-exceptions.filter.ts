@@ -14,6 +14,7 @@ export interface ErrorEnvelope {
   error: string;
   timestamp: string;
   path: string;
+  [key: string]: unknown;
 }
 
 @Catch()
@@ -28,6 +29,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     let statusCode = HttpStatus.INTERNAL_SERVER_ERROR;
     let message: string | string[] = 'Internal server error';
     let error = 'Internal Server Error';
+    let extra: Record<string, unknown> = {};
 
     if (exception instanceof HttpException) {
       statusCode = exception.getStatus();
@@ -40,12 +42,24 @@ export class AllExceptionsFilter implements ExceptionFilter {
         exceptionResponse !== null &&
         typeof exceptionResponse === 'object'
       ) {
-        const body = exceptionResponse as {
-          message?: string | string[];
-          error?: string;
-        };
-        message = body.message ?? exception.message;
-        error = body.error ?? HttpStatus[statusCode] ?? 'Error';
+        const body = exceptionResponse as Record<string, unknown>;
+        message =
+          typeof body.message === 'string' || Array.isArray(body.message)
+            ? (body.message as string | string[])
+            : exception.message;
+        error =
+          typeof body.error === 'string'
+            ? body.error
+            : (HttpStatus[statusCode] ?? 'Error');
+        const {
+          message: _m,
+          error: _e,
+          statusCode: _s,
+          timestamp: _t,
+          path: _p,
+          ...rest
+        } = body;
+        extra = rest;
       } else {
         message = exception.message;
         error = HttpStatus[statusCode] ?? 'Error';
@@ -58,6 +72,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     }
 
     const payload: ErrorEnvelope = {
+      ...extra,
       statusCode,
       message,
       error,
